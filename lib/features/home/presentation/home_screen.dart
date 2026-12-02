@@ -1,21 +1,25 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:mse_market_connect/core/services/ad_service.dart';
+import 'package:mse_market_connect/core/services/portfolio_service.dart';
 import 'package:mse_market_connect/core/services/subscription_service.dart';
+import 'package:mse_market_connect/core/services/trade_order_service.dart';
 import 'package:mse_market_connect/core/theme/app_theme.dart';
 import 'package:mse_market_connect/features/brokers/presentation/broker_list_screen.dart';
 import 'package:mse_market_connect/features/learning/presentation/learning_screen.dart';
 import 'package:mse_market_connect/features/market/presentation/market_screen.dart';
 import 'package:mse_market_connect/features/market/presentation/my_alerts_screen.dart';
-import 'package:mse_market_connect/features/news/presentation/news_screen.dart';
-import 'package:mse_market_connect/features/portfolio/presentation/portfolio_screen.dart';
 import 'package:mse_market_connect/features/profile/presentation/settings_screen.dart';
 import 'package:mse_market_connect/features/profile/presentation/support_screen.dart';
 import 'package:mse_market_connect/features/profile/presentation/upgrade_screen.dart';
 import 'package:mse_market_connect/features/trade/presentation/my_orders_screen.dart';
+import 'package:mse_market_connect/features/trade/presentation/order_detail_screen.dart';
 import 'package:mse_market_connect/features/home/presentation/widgets/ad_carousel.dart';
 import 'package:mse_market_connect/shared/models/ad_model.dart';
+import 'package:mse_market_connect/shared/models/holding_model.dart';
+import 'package:mse_market_connect/shared/models/trade_order_model.dart';
+import 'package:mse_market_connect/shared/widgets/company_logo.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -26,16 +30,51 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
-  bool _expanded = false;
-  bool _isPremium = false;
-
-  final _tickerKey = GlobalKey<_NewsTickerState>();
+  final _portfolioService = PortfolioService();
+  final _orderService = TradeOrderService();
+  final _tickerKey = GlobalKey<_StockPriceTickerState>();
   UniqueKey _adPanelKey = UniqueKey();
+
+  bool _isPremium = false;
+  bool _expanded = false;
+  bool _hideBalances = false;
+  bool _loadingPortfolio = true;
+
+  List<HoldingModel> _holdings = [];
+  List<TradeOrderModel> _recentOrders = [];
+  RealtimeChannel? _stocksChannel;
 
   @override
   void initState() {
     super.initState();
+    _loadPrefs();
     _checkPremiumStatus();
+    _loadPortfolioData();
+    _listenStocksRealtime();
+  }
+
+  @override
+  void dispose() {
+    if (_stocksChannel != null) {
+      Supabase.instance.client.removeChannel(_stocksChannel!);
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _hideBalances = prefs.getBool('hide_balances') ?? false;
+    });
+  }
+
+  Future<void> _toggleHideBalances() async {
+    final newVal = !_hideBalances;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('hide_balances', newVal);
+    if (!mounted) return;
+    setState(() => _hideBalances = newVal);
   }
 
   Future<void> _checkPremiumStatus() async {
@@ -48,12 +87,63 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     } catch (_) {}
   }
 
+  Future<void> _loadPortfolioData() async {
+    try {
+      final h = await _portfolioService.getMyHoldings();
+      final o = await _orderService.getMyOrders(limit: 5);
+      if (!mounted) return;
+      setState(() {
+        _holdings = h;
+        _recentOrders = o;
+        _loadingPortfolio = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingPortfolio = false);
+    }
+  }
+
+  void _listenStocksRealtime() {
+    _stocksChannel = Supabase.instance.client
+        .channel('home-portfolio-live')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'stocks',
+          callback: (payload) {
+            final rec = payload.newRecord;
+            if (rec.isEmpty) return;
+            final symbol = (rec['symbol'] ?? '').toString().toUpperCase();
+            if (symbol.isEmpty) return;
+            final idx = _holdings.indexWhere((h) => h.symbol == symbol);
+            if (idx == -1) return;
+            final price = (rec['price'] as num?)?.toDouble();
+            final chg = (rec['change_percent'] as num?)?.toDouble();
+            if (!mounted) return;
+            setState(() {
+              final updated = _holdings[idx].copyWith(
+                currentPrice: price ?? _holdings[idx].currentPrice,
+                changePercent: chg ?? _holdings[idx].changePercent,
+              );
+              final copy = [..._holdings];
+              copy[idx] = updated;
+              _holdings = copy;
+            });
+          },
+        )
+        .subscribe();
+  }
+
   Future<void> _handleRefresh() async {
-    await _tickerKey.currentState?.refresh();
-    await _checkPremiumStatus();
-    setState(() {
-      _adPanelKey = UniqueKey();
-    });
+    await Future.wait([
+      _tickerKey.currentState?.refresh() ?? Future.value(),
+      _checkPremiumStatus(),
+      _loadPortfolioData(),
+    ]);
+    if (mounted) {
+      setState(() {
+        _adPanelKey = UniqueKey();
+      });
+    }
   }
 
   @override
@@ -62,75 +152,82 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       _QuickActionItem(
         icon: Icons.show_chart_rounded,
         label: 'Market',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const MarketScreen())),
-      ),
-      _QuickActionItem(
-        icon: Icons.account_balance_wallet_rounded,
-        label: 'Portfolio',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const PortfolioScreen())),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const MarketScreen()),
+        ),
       ),
       _QuickActionItem(
         icon: Icons.star_rounded,
         label: 'Watchlist',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const MyAlertsScreen())),
-      ),
-      _QuickActionItem(
-        icon: Icons.newspaper_rounded,
-        label: 'News',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const NewsScreen())),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const MyAlertsScreen()),
+        ),
       ),
       _QuickActionItem(
         icon: Icons.receipt_long_rounded,
-        label: 'My Orders',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const MyOrdersScreen())),
-      ),
-      _QuickActionItem(
-        icon: Icons.school_rounded,
-        label: 'Learn',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const LearningScreen())),
+        label: 'Orders',
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+        ),
       ),
       _QuickActionItem(
         icon: Icons.business_center_rounded,
         label: 'Brokers',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const BrokerListScreen())),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const BrokerListScreen()),
+        ),
+      ),
+      _QuickActionItem(
+        icon: Icons.school_rounded,
+        label: 'Learn',
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const LearningScreen()),
+        ),
       ),
       _QuickActionItem(
         icon: Icons.settings_outlined,
         label: 'Settings',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const SettingsScreen()),
+        ),
       ),
       _QuickActionItem(
         icon: Icons.support_agent_rounded,
         label: 'Support',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const SupportScreen())),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const SupportScreen()),
+        ),
       ),
     ];
 
-    final shown = _expanded ? actions : actions.take(8).toList();
+    final shownActions = _expanded ? actions : actions.take(4).toList();
+
+    // Calculate portfolio totals
+    final totalValue = _holdings.fold<double>(0, (s, h) => s + h.marketValue);
+    final totalCost = _holdings.fold<double>(0, (s, h) => s + h.totalCost);
+    final totalGain = totalValue - totalCost;
+    final totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : 0.0;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('MSE Market Connect')),
+      appBar: AppBar(
+        title: const Text('MSE Market Connect'),
+        actions: [
+          IconButton(
+            icon: Icon(_hideBalances ? Icons.visibility_off : Icons.visibility),
+            tooltip: _hideBalances ? 'Show balances' : 'Hide balances',
+            onPressed: _toggleHideBalances,
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            tooltip: 'Refresh',
+            onPressed: _handleRefresh,
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Column(
           children: [
+            // Animated Upgrade banner (hides if already premium)
             AnimatedSlide(
               duration: const Duration(milliseconds: 600),
               curve: Curves.easeOutBack,
@@ -154,12 +251,29 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 onRefresh: _handleRefresh,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   children: [
-                    _NewsTicker(key: _tickerKey),
-                    const SizedBox(height: 14),
-                    _AdPanel(key: _adPanelKey),
+                    // 1. Stock Price Marquee Ticker (Stocks ONLY)
+                    _StockPriceTicker(key: _tickerKey),
+                    const SizedBox(height: 16),
+
+                    // 2. Investor Portfolio Card
+                    if (_loadingPortfolio)
+                      Container(
+                        height: 140,
+                        alignment: Alignment.center,
+                        child: const CircularProgressIndicator(),
+                      )
+                    else
+                      _TotalValueCard(
+                        value: totalValue,
+                        gain: totalGain,
+                        gainPercent: totalGainPct,
+                        hide: _hideBalances,
+                      ),
                     const SizedBox(height: 18),
+
+                    // 3. Quick Actions Header & Grid
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -172,24 +286,71 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         ),
                         TextButton(
                           onPressed: () => setState(() => _expanded = !_expanded),
-                          child: Text(_expanded ? 'Collapse' : 'View All'),
+                          child: Text(_expanded ? 'Show Less' : 'View All'),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 400),
-                      switchInCurve: Curves.easeOutBack,
-                      switchOutCurve: Curves.easeIn,
-                      transitionBuilder: (child, animation) => ScaleTransition(
-                        scale: animation,
-                        child: FadeTransition(opacity: animation, child: child),
-                      ),
-                      child: _QuickActionsGrid(
-                        key: ValueKey(shown.length),
-                        actions: shown,
-                      ),
+                    const SizedBox(height: 8),
+                    _QuickActionsGrid(
+                      key: ValueKey(shownActions.length),
+                      actions: shownActions,
                     ),
+                    const SizedBox(height: 20),
+
+                    // 4. Ad Carousel
+                    _AdPanel(key: _adPanelKey),
+                    const SizedBox(height: 24),
+
+                    // 5. My Holdings Section
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        _SectionHeader(title: 'My Holdings'),
+                        if (_holdings.isNotEmpty)
+                          Text(
+                            '${_holdings.length} stocks',
+                            style: TextStyle(
+                              color: Colors.grey[600],
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (_holdings.isEmpty && !_loadingPortfolio)
+                      const _EmptyCard(
+                        icon: Icons.account_balance_wallet_outlined,
+                        message: 'No shares owned yet.\nExplore the Market tab to start trading.',
+                      )
+                    else
+                      ..._holdings.map((h) => _HoldingCard(
+                            holding: h,
+                            hideBalances: _hideBalances,
+                          )),
+                    const SizedBox(height: 24),
+
+                    // 6. Recent Orders Section
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        _SectionHeader(title: 'Recent Orders'),
+                        TextButton(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const MyOrdersScreen()),
+                          ),
+                          child: const Text('View All'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (_recentOrders.isEmpty && !_loadingPortfolio)
+                      const _EmptyCard(
+                        icon: Icons.receipt_outlined,
+                        message: 'No orders placed yet.\nYour orders will appear here.',
+                      )
+                    else
+                      ..._recentOrders.map((o) => _OrderCard(order: o)),
+                    const SizedBox(height: 32),
                   ],
                 ),
               ),
@@ -201,7 +362,470 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 }
 
-// ─── Premium banner (unchanged) ────────────────────────────────
+// ─── Total Value Card ──────────────────────────────────────────
+class _TotalValueCard extends StatelessWidget {
+  final double value;
+  final double gain;
+  final double gainPercent;
+  final bool hide;
+
+  const _TotalValueCard({
+    required this.value,
+    required this.gain,
+    required this.gainPercent,
+    required this.hide,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isPositive = gain >= 0;
+    final gainColor = isPositive ? AppTheme.gainColor : AppTheme.lossColor;
+    final sign = isPositive ? '+' : '';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF0D47A1), Color(0xFF1565C0)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0D47A1).withValues(alpha: 0.35),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'PORTFOLIO VALUE',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            hide ? 'MWK ••••••••' : 'MWK ${value.toStringAsFixed(2)}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 30,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(
+                isPositive ? Icons.trending_up : Icons.trending_down,
+                color: gainColor,
+                size: 20,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                hide
+                    ? '••••••'
+                    : '$sign${gain.toStringAsFixed(2)} ($sign${gainPercent.toStringAsFixed(2)}%)',
+                style: TextStyle(
+                  color: gainColor,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Holding Card ──────────────────────────────────────────────
+class _HoldingCard extends StatelessWidget {
+  final HoldingModel holding;
+  final bool hideBalances;
+
+  const _HoldingCard({
+    required this.holding,
+    required this.hideBalances,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isUp = holding.changePercent >= 0;
+    final trendColor = isUp ? AppTheme.gainColor : AppTheme.lossColor;
+    final sign = isUp ? '+' : '';
+
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            CompanyLogo(symbol: holding.symbol, logoUrl: holding.logoUrl, size: 42),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    holding.symbol,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    holding.companyName.isNotEmpty ? holding.companyName : 'MSE Stock',
+                    style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${holding.shares} shares @ ${holding.avgCost.toStringAsFixed(2)}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  hideBalances ? '••••' : 'MWK ${holding.marketValue.toStringAsFixed(2)}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$sign${holding.changePercent.toStringAsFixed(2)}%',
+                  style: TextStyle(
+                    color: trendColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Order Card ────────────────────────────────────────────────
+class _OrderCard extends StatelessWidget {
+  final TradeOrderModel order;
+  const _OrderCard({required this.order});
+
+  @override
+  Widget build(BuildContext context) {
+    final isBuy = order.side.toLowerCase() == 'buy';
+    final sideColor = isBuy ? AppTheme.gainColor : AppTheme.lossColor;
+
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      child: ListTile(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => OrderDetailScreen(orderId: order.id)),
+        ),
+        leading: CircleAvatar(
+          backgroundColor: sideColor.withValues(alpha: 0.12),
+          child: Icon(
+            isBuy ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
+            color: sideColor,
+            size: 18,
+          ),
+        ),
+        title: Text(
+          '${order.stockSymbol} ${order.side.toUpperCase()}',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+        ),
+        subtitle: Text(
+          'Qty: ${order.quantity} • ${order.status.toUpperCase()}',
+          style: const TextStyle(fontSize: 12),
+        ),
+        trailing: const Icon(Icons.chevron_right, size: 20),
+      ),
+    );
+  }
+}
+
+// ─── Section Header & Empty Card ───────────────────────────────
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  const _SectionHeader({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      title,
+      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+    );
+  }
+}
+
+class _EmptyCard extends StatelessWidget {
+  final IconData icon;
+  final String message;
+  const _EmptyCard({required this.icon, required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      elevation: 0,
+      color: Theme.of(context).cardColor.withValues(alpha: 0.5),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: Colors.grey.withValues(alpha: 0.2)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+        child: Column(
+          children: [
+            Icon(icon, size: 40, color: Colors.grey[400]),
+            const SizedBox(height: 10),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey[600], fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Pure Stock Price Ticker (NO NEWS) ─────────────────────────
+class _StockPriceTicker extends StatefulWidget {
+  const _StockPriceTicker({super.key});
+
+  @override
+  _StockPriceTickerState createState() => _StockPriceTickerState();
+}
+
+class _StockPriceTickerState extends State<_StockPriceTicker> {
+  final _db = Supabase.instance.client;
+  List<_TickerItem> _items = [];
+  RealtimeChannel? _stocksChannel;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _listen();
+  }
+
+  @override
+  void dispose() {
+    if (_stocksChannel != null) _db.removeChannel(_stocksChannel!);
+    super.dispose();
+  }
+
+  Future<void> refresh() async => _load();
+
+  Future<void> _load() async {
+    try {
+      final stocksRes = await _db
+          .from('stocks')
+          .select('symbol, price, change_percent')
+          .eq('is_active', true)
+          .order('symbol', ascending: true)
+          .limit(20);
+
+      final items = (stocksRes as List).map((r) {
+        final sym = (r['symbol'] ?? '').toString();
+        final price = (r['price'] as num?)?.toDouble() ?? 0.0;
+        final chg = (r['change_percent'] as num?)?.toDouble() ?? 0.0;
+        return _TickerItem(symbol: sym, price: price, changePercent: chg);
+      }).toList();
+
+      if (!mounted) return;
+      setState(() => _items = items);
+    } catch (_) {}
+  }
+
+  void _listen() {
+    _stocksChannel = _db
+        .channel('ticker-stocks-realtime')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'stocks',
+          callback: (_) => _load(),
+        )
+        .subscribe();
+  }
+
+  Widget _buildTickerText(BuildContext context) {
+    final darkMode = Theme.of(context).brightness == Brightness.dark;
+    final defaultColor = darkMode ? Colors.white : AppTheme.primaryColor;
+    List<InlineSpan> spans = [];
+
+    if (_items.isEmpty) {
+      return Text(
+        'Loading MSE Market Data...',
+        style: TextStyle(fontSize: 13, color: defaultColor, fontWeight: FontWeight.w600),
+      );
+    }
+
+    for (final item in _items) {
+      final gain = item.changePercent >= 0;
+      final changeColor = gain ? AppTheme.gainColor : AppTheme.lossColor;
+      final sign = gain ? '+' : '';
+      final changeStr = '$sign${item.changePercent.toStringAsFixed(2)}%';
+
+      spans.add(TextSpan(
+        text: '${item.symbol} ',
+        style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13, color: defaultColor),
+      ));
+      spans.add(TextSpan(
+        text: 'MWK ${item.price.toStringAsFixed(2)} (',
+        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: defaultColor),
+      ));
+      spans.add(TextSpan(
+        text: changeStr,
+        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: changeColor),
+      ));
+      spans.add(TextSpan(
+        text: ')       ',
+        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: defaultColor),
+      ));
+    }
+
+    return RichText(
+      text: TextSpan(children: spans),
+      maxLines: 1,
+      overflow: TextOverflow.clip,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 42,
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withValues(alpha: 0.08)
+            : AppTheme.primaryColor.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: _Marquee(child: _buildTickerText(context)),
+    );
+  }
+}
+
+// ─── Ticker Item Model ─────────────────────────────────────────
+class _TickerItem {
+  final String symbol;
+  final double price;
+  final double changePercent;
+  const _TickerItem({
+    required this.symbol,
+    required this.price,
+    required this.changePercent,
+  });
+}
+
+// ─── Marquee Animation Widget ──────────────────────────────────
+class _Marquee extends StatefulWidget {
+  final Widget child;
+  const _Marquee({required this.child});
+
+  @override
+  State<_Marquee> createState() => _MarqueeState();
+}
+
+class _MarqueeState extends State<_Marquee> {
+  final _controller = ScrollController();
+  bool _running = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+  }
+
+  @override
+  void didUpdateWidget(covariant _Marquee oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.child != widget.child && _controller.hasClients) {
+      _controller.jumpTo(0);
+    }
+    if (!_running) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+    }
+  }
+
+  void _start() {
+    if (_running) return;
+    _running = true;
+    () async {
+      while (mounted) {
+        if (!_controller.hasClients) {
+          await Future.delayed(const Duration(milliseconds: 120));
+          continue;
+        }
+        final max = _controller.position.maxScrollExtent;
+        if (max <= 0) {
+          await Future.delayed(const Duration(milliseconds: 200));
+          continue;
+        }
+        const double pxPerSecond = 20.0;
+        final ms = ((max / pxPerSecond) * 1000).toInt().clamp(10000, 120000);
+        await _controller.animateTo(
+          max,
+          duration: Duration(milliseconds: ms),
+          curve: Curves.linear,
+        );
+        if (!mounted) break;
+        _controller.jumpTo(0);
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
+    }();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: SingleChildScrollView(
+        controller: _controller,
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        child: Row(
+          children: [
+            widget.child,
+            const SizedBox(width: 60),
+            widget.child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Premium banner ────────────────────────────────────────────
 class _PremiumBanner extends StatefulWidget {
   final VoidCallback onTap;
   const _PremiumBanner({required this.onTap});
@@ -284,12 +908,11 @@ class _PremiumBannerState extends State<_PremiumBanner>
   }
 }
 
-// ─── Quick Action items (unchanged) ────────────────────────────
+// ─── Quick Action items & Grid ─────────────────────────────────
 class _QuickActionItem {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-
   const _QuickActionItem({
     required this.icon,
     required this.label,
@@ -310,7 +933,6 @@ class _QuickActionsGrid extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, c) {
         final crossAxisCount = c.maxWidth < 360 ? 3 : 4;
-
         return GridView.builder(
           itemCount: actions.length,
           shrinkWrap: true,
@@ -330,8 +952,8 @@ class _QuickActionsGrid extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Container(
-                    height: 54,
-                    width: 54,
+                    height: 52,
+                    width: 52,
                     margin: const EdgeInsets.only(bottom: 4),
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
@@ -339,23 +961,23 @@ class _QuickActionsGrid extends StatelessWidget {
                       border: Border.all(color: border),
                       boxShadow: [
                         BoxShadow(
-                          color: AppTheme.primaryColor.withValues(alpha: 0.15),
-                          blurRadius: 8,
-                          offset: const Offset(0, 4),
+                          color: AppTheme.primaryColor.withValues(alpha: 0.12),
+                          blurRadius: 6,
+                          offset: const Offset(0, 3),
                         ),
                       ],
                     ),
-                    child: Icon(item.icon, color: iconColor, size: 26),
+                    child: Icon(item.icon, color: iconColor, size: 24),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Text(
                     item.label,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                          fontWeight: FontWeight.w700,
+                        ),
                   ),
                 ],
               ),
@@ -367,6 +989,7 @@ class _QuickActionsGrid extends StatelessWidget {
   }
 }
 
+// ─── Ad Panel ──────────────────────────────────────────────────
 class _AdPanel extends StatelessWidget {
   const _AdPanel({super.key});
 
@@ -378,268 +1001,6 @@ class _AdPanel extends StatelessWidget {
         final ads = snapshot.data ?? const <AdModel>[];
         return AdCarousel(ads: ads, hideMissingImages: true);
       },
-    );
-  }
-}
-
-// ─── Ticker item data class ────────────────────────────────────
-class _TickerItem {
-  final String symbol;
-  final double price;
-  final double changePercent; // already signed (+ for gain, - for loss)
-
-  const _TickerItem({
-    required this.symbol,
-    required this.price,
-    required this.changePercent,
-  });
-}
-
-// ─── Coloured News Ticker ──────────────────────────────────────
-class _NewsTicker extends StatefulWidget {
-  const _NewsTicker({super.key});
-
-  @override
-  _NewsTickerState createState() => _NewsTickerState();
-}
-
-class _NewsTickerState extends State<_NewsTicker> {
-  final _db = Supabase.instance.client;
-  List<_TickerItem> _items = [];
-  String _newsText = '';
-  RealtimeChannel? _newsChannel;
-  RealtimeChannel? _stocksChannel;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-    _listen();
-  }
-
-  @override
-  void dispose() {
-    if (_newsChannel != null) _db.removeChannel(_newsChannel!);
-    if (_stocksChannel != null) _db.removeChannel(_stocksChannel!);
-    super.dispose();
-  }
-
-  Future<void> refresh() async => _load();
-
-  Future<void> _load() async {
-    try {
-      final newsRes = await _db
-          .from('news')
-          .select('title')
-          .order('published_at', ascending: false)
-          .limit(10);
-
-      final stocksRes = await _db
-          .from('stocks')
-          .select('symbol, price, change_percent')
-          .eq('is_active', true)
-          .order('symbol', ascending: true)
-          .limit(16);
-
-      final newsTitles = (newsRes as List)
-          .map((r) => (r['title'] ?? '').toString().trim())
-          .where((t) => t.isNotEmpty)
-          .toList();
-
-      final items = (stocksRes as List).map((r) {
-        final sym = (r['symbol'] ?? '').toString();
-        final price = (r['price'] as num?)?.toDouble() ?? 0.0;
-        final chg = (r['change_percent'] as num?)?.toDouble() ?? 0.0;
-        return _TickerItem(symbol: sym, price: price, changePercent: chg);
-      }).toList();
-
-      if (!mounted) return;
-      setState(() {
-        _items = items;
-        _newsText = newsTitles.map((t) => '• $t').join('     ');
-      });
-    } catch (_) {}
-  }
-
-  void _listen() {
-    _newsChannel = _db
-        .channel('ticker-news')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.insert,
-          schema: 'public',
-          table: 'news',
-          callback: (_) => _load(),
-        )
-        .subscribe();
-
-    _stocksChannel = _db
-        .channel('ticker-stocks')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.update,
-          schema: 'public',
-          table: 'stocks',
-          callback: (_) => _load(),
-        )
-        .subscribe();
-  }
-
-  /// Builds a [RichText] with coloured change percentages
-  Widget _buildTickerText(BuildContext context) {
-    final darkMode = Theme.of(context).brightness == Brightness.dark;
-    final defaultColor = darkMode ? Colors.white : AppTheme.primaryColor;
-
-    List<InlineSpan> spans = [];
-
-    // Add each stock with its coloured percentage
-    for (final item in _items) {
-      final gain = item.changePercent >= 0;
-      final changeColor =
-          gain ? AppTheme.gainColor : AppTheme.lossColor;
-      final sign = gain ? '+' : '';
-      final changeStr =
-          '$sign${item.changePercent.toStringAsFixed(2)}%';
-
-      spans.add(TextSpan(
-        text: '${item.symbol} MWK ${item.price.toStringAsFixed(2)} (',
-        style: TextStyle(
-          fontWeight: FontWeight.w800,
-          fontSize: 13,
-          color: defaultColor,
-        ),
-      ));
-      spans.add(TextSpan(
-        text: changeStr,
-        style: TextStyle(
-          fontWeight: FontWeight.w800,
-          fontSize: 13,
-          color: changeColor,
-        ),
-      ));
-      spans.add(TextSpan(
-        text: ')     ',
-        style: TextStyle(
-          fontWeight: FontWeight.w800,
-          fontSize: 13,
-          color: defaultColor,
-        ),
-      ));
-    }
-
-    // Add news headlines
-    spans.add(TextSpan(
-      text: _newsText.isEmpty ? '' : '     $_newsText',
-      style: TextStyle(
-        fontWeight: FontWeight.w800,
-        fontSize: 13,
-        color: defaultColor,
-      ),
-    ));
-
-    return RichText(
-      text: TextSpan(children: spans),
-      maxLines: 1,
-      overflow: TextOverflow.clip,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 44,
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: _Marquee(child: _buildTickerText(context)),
-    );
-  }
-}
-
-class _Marquee extends StatefulWidget {
-  final Widget child;
-  const _Marquee({required this.child});
-
-  @override
-  State<_Marquee> createState() => _MarqueeState();
-}
-
-class _MarqueeState extends State<_Marquee> {
-  final _controller = ScrollController();
-  bool _running = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
-  }
-
-  @override
-  void didUpdateWidget(covariant _Marquee oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.child != widget.child && _controller.hasClients) {
-      _controller.jumpTo(0);
-    }
-    if (!_running) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _start());
-    }
-  }
-
-  void _start() {
-    if (_running) return;
-    _running = true;
-
-    () async {
-      while (mounted) {
-        if (!_controller.hasClients) {
-          await Future.delayed(const Duration(milliseconds: 120));
-          continue;
-        }
-
-        final max = _controller.position.maxScrollExtent;
-        if (max <= 0) {
-          await Future.delayed(const Duration(milliseconds: 200));
-          continue;
-        }
-
-        const double pxPerSecond = 7.0;
-        final ms = ((max / pxPerSecond) * 1000).toInt().clamp(45000, 240000);
-
-        await _controller.animateTo(
-          max,
-          duration: Duration(milliseconds: ms),
-          curve: Curves.linear,
-        );
-
-        if (!mounted) break;
-        _controller.jumpTo(0);
-        await Future.delayed(const Duration(milliseconds: 900));
-      }
-    }();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // duplicate child to avoid blank gap during reset
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
-      child: SingleChildScrollView(
-        controller: _controller,
-        scrollDirection: Axis.horizontal,
-        physics: const NeverScrollableScrollPhysics(),
-        child: Row(
-          children: [
-            widget.child,
-            const SizedBox(width: 80),
-            widget.child,
-          ],
-        ),
-      ),
     );
   }
 }
