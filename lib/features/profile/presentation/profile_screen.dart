@@ -3,6 +3,8 @@ import 'package:mse_market_connect/core/services/profile_service.dart';
 import 'package:mse_market_connect/core/services/subscription_service.dart';
 import 'package:mse_market_connect/core/theme/app_theme.dart';
 import 'package:mse_market_connect/core/theme/theme_mode_controller.dart';
+import 'package:mse_market_connect/features/admin/presentation/admin_dashboard_screen.dart';
+import 'package:mse_market_connect/features/admin/presentation/manage_ads_screen.dart';
 import 'package:mse_market_connect/features/profile/presentation/change_password_screen.dart';
 import 'package:mse_market_connect/features/profile/presentation/edit_profile_screen.dart';
 import 'package:mse_market_connect/features/profile/presentation/kyc_status_screen.dart';
@@ -230,6 +232,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isAdmin = _profile?.role.toLowerCase() == 'admin';
+
     return Scaffold(
       appBar: AppBar(title: const Text('My Profile')),
       body: _loading
@@ -244,6 +248,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   _StatsRow(isPremium: _isPremium),
                   const SizedBox(height: 22),
 
+                  // ─── ADMIN CONSOLE (ONLY VISIBLE TO ADMINS) ───
+                  if (isAdmin) ...[
+                    Row(
+                      children: [
+                        const Icon(Icons.admin_panel_settings, color: Color(0xFF1565C0), size: 20),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Admin Console',
+                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: const Color(0xFF1565C0),
+                                letterSpacing: 0.5,
+                              ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _FeatureTile(
+                      icon: Icons.campaign_rounded,
+                      title: 'Manage Advertisements',
+                      subtitle: 'Upload banner ads, edit links & toggle active status',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const ManageAdsScreen()),
+                      ),
+                    ),
+                    _FeatureTile(
+                      icon: Icons.dashboard_customize_outlined,
+                      title: 'Full Admin Dashboard',
+                      subtitle: 'Price sync, KYC approvals & subscriptions',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                      ),
+                    ),
+                    const Divider(height: 28),
+                  ],
+
+                  // ─── ACCOUNT SETTINGS (FOR ALL USERS) ───
                   Text(
                     'Account Settings',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -290,6 +331,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   const Divider(height: 28),
 
+                  // ─── SUBSCRIPTION ───
                   Text(
                     'Subscription',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -313,6 +355,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   const Divider(height: 28),
 
+                  // ─── APPEARANCE ───
                   Text(
                     'Appearance',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -356,6 +399,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   const Divider(height: 28),
 
+                  // ─── HELP & LEGAL ───
                   Text(
                     'Help & Legal',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -378,6 +422,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   const SizedBox(height: 28),
 
+                  // ─── ACCOUNT ACTIONS ───
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton.icon(
@@ -482,19 +527,22 @@ class _RoleBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isAdmin = label.toUpperCase() == 'ADMIN';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: AppTheme.primaryColor.withValues(alpha: 0.1),
+        color: isAdmin ? Colors.amber.withValues(alpha: 0.2) : AppTheme.primaryColor.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppTheme.primaryColor.withValues(alpha: 0.3)),
+        border: Border.all(
+          color: isAdmin ? Colors.amber[800]! : AppTheme.primaryColor.withValues(alpha: 0.3),
+        ),
       ),
       child: Text(
         label,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w700,
-          color: AppTheme.primaryColor,
+          color: isAdmin ? Colors.amber[900] : AppTheme.primaryColor,
         ),
       ),
     );
