@@ -1,4 +1,3 @@
-import 'package:mse_market_connect/features/profile/presentation/profile_screen.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:mse_market_connect/core/services/ad_service.dart';
@@ -181,20 +180,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         label: 'Learn',
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const LearningScreen()),
-        ),
-      ),
-      _QuickActionItem(
-        icon: Icons.settings_outlined,
-        label: 'Settings',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => ProfileScreen()),
-        ),
-      ),
-      _QuickActionItem(
-        icon: Icons.support_agent_rounded,
-        label: 'Support',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => ProfileScreen()),
         ),
       ),
     ];
