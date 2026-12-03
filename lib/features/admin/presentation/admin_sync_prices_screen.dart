@@ -88,8 +88,8 @@ class _AdminSyncPricesScreenState extends State<AdminSyncPricesScreen> {
               child: const Padding(
                 padding: EdgeInsets.all(16),
                 child: Text(
-                  'Web sync uses a Supabase Edge Function.\n'
-                  'Click Sync to fetch prices now.',
+                  'Prices are imported from a CSV file.\n'
+                  'Choose a CSV file to update stock prices.',
                 ),
               ),
             ),
@@ -103,8 +103,8 @@ class _AdminSyncPricesScreenState extends State<AdminSyncPricesScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.sync),
-              title: const Text('Sync MSE Prices'),
-              subtitle: const Text('Update stocks from MSE mainboard'),
+              title: const Text('Import Prices (CSV)'),
+              subtitle: const Text('Upload prices you are licensed to use'),
               onTap: _syncingPrices ? null : _syncPrices,
             ),
           ),
